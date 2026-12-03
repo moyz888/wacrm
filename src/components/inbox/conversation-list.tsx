@@ -2,13 +2,14 @@
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
+import { useAuth } from "@/hooks/use-auth";
 import {
   CONVERSATION_SELECT,
   matchesContactFilters,
   normalizeConversations,
 } from "@/lib/inbox/conversations";
 import { cn } from "@/lib/utils";
-import type { Conversation, ConversationStatus, Tag } from "@/types";
+import type { Conversation, ConversationStatus, Tag, WhatsAppConfig } from "@/types";
 import { Search, ChevronDown, X } from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { useTranslations } from "next-intl";
@@ -54,6 +55,8 @@ export function ConversationList({
   resyncToken = 0,
 }: ConversationListProps) {
   const t = useTranslations("Inbox.conversationList");
+  const { accountId } = useAuth();
+  const [whatsappLines, setWhatsappLines] = useState<Pick<WhatsAppConfig, "id" | "phone_number_id" | "display_phone_number">[]>([]);
   
   const FILTER_OPTIONS: { label: string; value: InboxFilter }[] = useMemo(() => [
     { label: t("filterAll"), value: "all" },
@@ -126,6 +129,30 @@ export function ConversationList({
     // the realtime channel reconnects or the tab regains focus — catches
     // up on any events sent while the WS was disconnected or throttled.
   }, [resyncToken]);
+
+  // Configured numbers must stay visible even before their first conversation.
+  // Read only line metadata; never load access or verification tokens here.
+  useEffect(() => {
+    if (!accountId) return;
+    const supabase = createClient();
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase
+        .from("whatsapp_config")
+        .select("id, phone_number_id, display_phone_number")
+        .eq("account_id", accountId)
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true });
+      if (cancelled) return;
+      if (error) {
+        console.error("Failed to load WhatsApp numbers:", error.message);
+        return;
+      }
+      setWhatsappLines(data ?? []);
+      setLineFilter(current => current === "all" || data?.some(line => line.id === current) ? current : "all");
+    })();
+    return () => { cancelled = true; };
+  }, [accountId, resyncToken]);
 
   // Tag definitions for the filter picker — loaded once so labels/colours
   // stay stable regardless of which conversations happen to be loaded.
@@ -242,9 +269,9 @@ export function ConversationList({
           onChange={e => setLineFilter(e.target.value)}
           className="w-full rounded-md border border-border bg-card p-2 text-xs text-foreground">
           <option value="all">Todos los números</option>
-          {Array.from(new Map(conversations.filter(c => c.whatsapp_config_id).map(c =>
-            [c.whatsapp_config_id!, c.whatsapp_line?.display_phone_number || c.whatsapp_line?.phone_number_id || 'WhatsApp'])).entries())
-            .map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          {whatsappLines.map(line => <option key={line.id} value={line.id}>
+            {line.display_phone_number || line.phone_number_id}
+          </option>)}
         </select>
         <div className="flex flex-wrap items-center gap-1">
           <DropdownMenu>
