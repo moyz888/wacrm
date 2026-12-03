@@ -40,11 +40,7 @@ type ResetReason = 'token_corrupted' | 'meta_api_error' | null;
 export function WhatsAppConfig() {
   const t = useTranslations('Settings.whatsapp');
   const supabase = createClient();
-  // After multi-user, whatsapp_config is one-row-per-account, not
-  // one-row-per-user. We pull `accountId` straight off the auth
-  // context and key every read off it — so a teammate who just
-  // joined an account sees the inviter's saved config without
-  // having to re-enter anything.
+  // Account members share all WhatsApp lines; every form action targets one row.
   const {
     user,
     accountId,
@@ -58,6 +54,8 @@ export function WhatsAppConfig() {
   const [testing, setTesting] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [showToken, setShowToken] = useState(false);
+  const [configs, setConfigs] = useState<WhatsAppConfigType[]>([]);
+  const selectedConfigRef = useRef<string | null>(null);
   const [config, setConfig] = useState<WhatsAppConfigType | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('unknown');
   const [resetReason, setResetReason] = useState<ResetReason>(null);
@@ -76,6 +74,7 @@ export function WhatsAppConfig() {
   const [verifyToken, setVerifyToken] = useState('');
   const [pin, setPin] = useState('');
   const [tokenEdited, setTokenEdited] = useState(false);
+  const [reuseConfigId, setReuseConfigId] = useState('');
 
   // Inbound-media mirror (issue #466). Unlike everything else on this
   // page it is NOT part of handleSave: that path insists on re-entering
@@ -111,20 +110,20 @@ export function WhatsAppConfig() {
       ? `${window.location.origin}/api/whatsapp/webhook`
       : '';
 
-  const fetchConfig = useCallback(async (acctId: string) => {
+  const fetchConfig = useCallback(async (acctId: string, selectedId?: string) => {
     setLoading(true);
     try {
-      // Load form values from Supabase (shows what's in DB).
-      // Switched from `user_id` (which would only match the row's
-      // original author) to `account_id` so every member of the
-      // account sees the same saved configuration. UNIQUE(account_id)
-      // on the table guarantees the .maybeSingle() return type
-      // remains accurate.
-      const { data, error } = await supabase
+      // Load the account's lines without overwriting the selected form on token refresh.
+      const { data: rows, error } = await supabase
         .from('whatsapp_config')
         .select('*')
         .eq('account_id', acctId)
-        .maybeSingle();
+        .order('created_at', { ascending: true }).order('id', { ascending: true });
+      setConfigs(rows ?? []);
+      const wanted = selectedId ?? selectedConfigRef.current;
+      const data = wanted === 'new' ? null : ((rows ?? []).find(r => r.id === wanted) ?? rows?.[0] ?? null);
+      selectedConfigRef.current = data?.id ?? 'new';
+      setReuseConfigId(data ? '' : (rows?.[0]?.id ?? ''));
 
       if (error) {
         console.error('Failed to load config row:', error);
@@ -157,7 +156,7 @@ export function WhatsAppConfig() {
       // Then verify health via the API (decrypts token + pings Meta)
       if (data) {
         try {
-          const res = await fetch('/api/whatsapp/config', { method: 'GET' });
+          const res = await fetch(`/api/whatsapp/config?config_id=${data.id}`, { method: 'GET' });
           const payload = await res.json();
 
           if (payload.connected) {
@@ -201,7 +200,7 @@ export function WhatsAppConfig() {
     if (loadedAccountIdRef.current === accountId) return;
     loadedAccountIdRef.current = accountId;
     fetchConfig(accountId);
-  }, [authLoading, profileLoading, user?.id, accountId, fetchConfig]);
+  }, [authLoading, profileLoading, user, accountId, fetchConfig]);
 
   async function handleToggleMirrorMedia(next: boolean) {
     if (!config || !accountId || savingMirror) return;
@@ -214,7 +213,8 @@ export function WhatsAppConfig() {
       const { error } = await supabase
         .from('whatsapp_config')
         .update({ mirror_inbound_media: next })
-        .eq('account_id', accountId);
+        .eq('account_id', accountId)
+        .eq('id', config.id);
       if (error) throw new Error(error.message);
       setConfig({ ...config, mirror_inbound_media: next });
     } catch (error) {
@@ -231,7 +231,7 @@ export function WhatsAppConfig() {
       toast.error('Phone Number ID is required');
       return;
     }
-    if (!config && (!accessToken.trim() || !tokenEdited)) {
+    if (!config && !reuseConfigId && (!accessToken.trim() || !tokenEdited)) {
       toast.error('Access Token is required for initial setup');
       return;
     }
@@ -244,6 +244,8 @@ export function WhatsAppConfig() {
       // and writing direct to Supabase stores the token in plaintext,
       // which then fails decryption on every subsequent health check.
       const payload: Record<string, unknown> = {
+        config_id: config?.id,
+        reuse_config_id: !config && !tokenEdited ? reuseConfigId || undefined : undefined,
         phone_number_id: phoneNumberId.trim(),
         waba_id: wabaId.trim() || null,
         verify_token: verifyToken.trim() || null,
@@ -255,14 +257,6 @@ export function WhatsAppConfig() {
 
       if (tokenEdited && accessToken !== MASKED_TOKEN && accessToken.trim()) {
         payload.access_token = accessToken.trim();
-      } else if (config) {
-        // Existing config — reuse stored encrypted token by decrypting on the
-        // server. But our POST handler requires an access_token to verify
-        // with Meta. If the user didn't change the token, we need to signal
-        // that. Simplest: require token re-entry if they're updating.
-        toast.error('Please re-enter the Access Token to save changes');
-        setSaving(false);
-        return;
       }
 
       const res = await fetch('/api/whatsapp/config', {
@@ -312,7 +306,10 @@ export function WhatsAppConfig() {
         setPin('');
       }
 
-      if (accountId) await fetchConfig(accountId);
+      if (accountId) {
+        const { data: saved } = await supabase.from('whatsapp_config').select('id').eq('account_id', accountId).eq('phone_number_id', phoneNumberId.trim()).maybeSingle();
+        await fetchConfig(accountId, saved?.id);
+      }
     } catch (err) {
       console.error('Save error:', err);
       toast.error('Failed to save configuration');
@@ -324,7 +321,7 @@ export function WhatsAppConfig() {
   async function handleTestConnection() {
     try {
       setTesting(true);
-      const res = await fetch('/api/whatsapp/config', { method: 'GET' });
+      const res = await fetch(`/api/whatsapp/config?config_id=${config?.id ?? ''}`, { method: 'GET' });
       const payload = await res.json();
 
       if (payload.connected) {
@@ -355,7 +352,7 @@ export function WhatsAppConfig() {
     setVerifyingRegistration(true);
     setRegistrationProbe(null);
     try {
-      const res = await fetch('/api/whatsapp/config/verify-registration', {
+      const res = await fetch(`/api/whatsapp/config/verify-registration?config_id=${config?.id ?? ''}`, {
         method: 'GET',
       });
       const data = (await res.json()) as RegistrationProbe;
@@ -384,7 +381,7 @@ export function WhatsAppConfig() {
 
     try {
       setResetting(true);
-      const res = await fetch('/api/whatsapp/config', { method: 'DELETE' });
+      const res = await fetch(`/api/whatsapp/config?config_id=${config?.id ?? ''}`, { method: 'DELETE' });
       const data = await res.json();
 
       if (!res.ok) {
@@ -437,6 +434,23 @@ export function WhatsAppConfig() {
         title={t("title")}
         description={t("description")}
       />
+      <div className="mb-6 flex flex-wrap items-center gap-3">
+        <Label htmlFor="whatsapp-line">Número de WhatsApp</Label>
+        <select id="whatsapp-line" className="rounded-md border border-border bg-card p-2 text-foreground"
+          value={config?.id ?? 'new'} disabled={saving}
+          onChange={e => accountId && fetchConfig(accountId, e.target.value)}>
+          {configs.map((line, i) => <option key={line.id} value={line.id}>
+            {line.display_phone_number || line.phone_number_id}{i === 0 ? ' · Predeterminado' : ''}
+          </option>)}
+          <option value="new">Añadir número</option>
+        </select>
+        <p className="text-sm text-muted-foreground">Cada conversación responde desde el número que recibió el mensaje.</p>
+        {!config && configs.length > 0 && <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={Boolean(reuseConfigId)}
+            onChange={e => setReuseConfigId(e.target.checked ? configs[0].id : '')} />
+          Usar el acceso de Meta del número predeterminado
+        </label>}
+      </div>
       <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
       {/* Main config form */}
       <div className="space-y-6">
@@ -612,6 +626,7 @@ export function WhatsAppConfig() {
               <Input
                 placeholder="e.g. 100234567890123"
                 value={phoneNumberId}
+                  readOnly={Boolean(config)}
                 onChange={(e) => setPhoneNumberId(e.target.value)}
                 className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
               />

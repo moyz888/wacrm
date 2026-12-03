@@ -209,6 +209,7 @@ export async function planBroadcastResume(
     .from('whatsapp_config')
     .select('*')
     .eq('account_id', accountId)
+    .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(1)
     .single();
   if (configError || !config) {
     throw new BroadcastError(

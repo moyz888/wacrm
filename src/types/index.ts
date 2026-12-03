@@ -158,6 +158,8 @@ export interface ContactNote {
 export type ConversationStatus = 'open' | 'pending' | 'closed';
 
 export interface Conversation {
+  whatsapp_config_id?: string | null;
+  whatsapp_line?: { phone_number_id: string; display_phone_number?: string | null } | null;
   id: string;
   user_id: string;
   contact_id: string;
@@ -273,6 +275,7 @@ export interface MessageReaction {
 }
 
 export interface WhatsAppConfig {
+  display_phone_number?: string | null;
   id: string;
   user_id: string;
   phone_number_id: string;

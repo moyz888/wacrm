@@ -1,3 +1,4 @@
+import { getWhatsAppConfig } from '@/lib/whatsapp/config';
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { decrypt } from '@/lib/whatsapp/encryption'
@@ -28,7 +29,7 @@ import {
  * rather than a generic error toast. The combined `live` flag is
  * what the UI badges on.
  */
-export async function GET() {
+export async function GET(request?: Request) {
   const supabase = await createClient()
   const {
     data: { user },
@@ -38,7 +39,7 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  // whatsapp_config is one-row-per-account post-017. Resolve the
+  // Resolve the account first, then the selected WhatsApp line. The
   // caller's account_id so a teammate who joined an existing account
   // sees the same registration state as the admin who set it up.
   const { data: profile } = await supabase
@@ -55,11 +56,8 @@ export async function GET() {
     })
   }
 
-  const { data: config } = await supabase
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .maybeSingle()
+  const config = await getWhatsAppConfig(supabase, accountId,
+    request ? new URL(request.url).searchParams.get('config_id') : null)
 
   if (!config) {
     return NextResponse.json({

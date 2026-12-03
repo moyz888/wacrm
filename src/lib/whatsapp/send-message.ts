@@ -1,3 +1,4 @@
+import { getWhatsAppConfig } from '@/lib/whatsapp/config';
 // ============================================================
 // Outbound message send — the core that both the dashboard's
 // `/api/whatsapp/send` route and the public `/api/v1/messages`
@@ -252,13 +253,9 @@ export async function sendMessageToConversation(
   }
 
   // WhatsApp config, account-scoped.
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
+  const config = await getWhatsAppConfig(db, accountId, conversation.whatsapp_config_id);
 
-  if (configError || !config) {
+  if (!config || config.status === 'disconnected') {
     throw new SendMessageError(
       'whatsapp_not_configured',
       'WhatsApp not configured. Please set up your WhatsApp integration first.',
@@ -521,6 +518,7 @@ export async function sendMessageToConversation(
       })
       .eq('account_id', accountId)
       .eq('contact_id', contact.id)
+      .eq('conversation_id', conversationId)
       .eq('status', 'active');
     if (pauseErr) {
       console.error('[flows] pause-on-agent-send failed:', pauseErr.message);

@@ -64,6 +64,7 @@ export function ConversationList({
   ], [t]);
 
   const [search, setSearch] = useState("");
+  const [lineFilter, setLineFilter] = useState('all');
   const [filter, setFilter] = useState<InboxFilter>("all");
   const [loading, setLoading] = useState(true);
   // Contact-based filters (issue #272). Tags use OR logic (a conversation
@@ -187,8 +188,9 @@ export function ConversationList({
       });
     }
 
+    if (lineFilter !== 'all') result = result.filter(c => c.whatsapp_config_id === lineFilter);
     return result;
-  }, [conversations, filter, search, selectedTagIds, selectedCompany]);
+  }, [conversations, filter, search, selectedTagIds, selectedCompany, lineFilter]);
 
   const toggleTag = useCallback((id: string) => {
     setSelectedTagIds((prev) =>
@@ -236,6 +238,14 @@ export function ConversationList({
           />
         </div>
 
+        <select aria-label="Filtrar por número de WhatsApp" value={lineFilter}
+          onChange={e => setLineFilter(e.target.value)}
+          className="w-full rounded-md border border-border bg-card p-2 text-xs text-foreground">
+          <option value="all">Todos los números</option>
+          {Array.from(new Map(conversations.filter(c => c.whatsapp_config_id).map(c =>
+            [c.whatsapp_config_id!, c.whatsapp_line?.display_phone_number || c.whatsapp_line?.phone_number_id || 'WhatsApp'])).entries())
+            .map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
         <div className="flex flex-wrap items-center gap-1">
           <DropdownMenu>
             <DropdownMenuTrigger className="inline-flex items-center justify-center h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground rounded-md hover:bg-muted">
@@ -479,6 +489,9 @@ function ConversationItem({
           </span>
           <span className="shrink-0 text-[10px] text-muted-foreground">{timeAgo}</span>
         </div>
+        {conversation.whatsapp_line && <p className="truncate text-[10px] text-primary">
+          {conversation.whatsapp_line.display_phone_number || conversation.whatsapp_line.phone_number_id}
+        </p>}
         <div className="mt-0.5 flex items-center justify-between gap-2">
           <p className="truncate text-xs text-muted-foreground">
             {conversation.last_message_text || t("noMessagesYet")}

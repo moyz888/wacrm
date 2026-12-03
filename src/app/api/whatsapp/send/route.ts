@@ -1,5 +1,7 @@
+import { getWhatsAppConfig } from '@/lib/whatsapp/config';
+import { isUniqueViolation } from '@/lib/contacts/dedupe';
+import { createClient } from '@/lib/supabase/server';
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import {
   checkRateLimit,
@@ -127,10 +129,8 @@ export async function POST(request: Request) {
       }
 
       const resolved = await findOrCreateConversation(
-        supabase,
-        accountId,
-        userId,
-        contact_id
+        supabase, accountId, userId, contact_id,
+        typeof body.whatsapp_config_id === 'string' ? body.whatsapp_config_id : null,
       )
       if (!resolved) {
         return NextResponse.json(
@@ -189,44 +189,21 @@ export async function POST(request: Request) {
   }
 }
 
-type SendSupabase = Awaited<ReturnType<typeof createClient>>
-
-/**
- * Return the contact's conversation id in this account, creating one if
- * it doesn't exist yet. Mirrors the webhook's find-or-create so an
- * inbound-then-outbound (or outbound-first) sequence converges on a single
- * thread per contact. Runs under the caller's RLS — the conversations_insert
- * policy requires account agent membership, which the caller already is.
- */
 async function findOrCreateConversation(
-  supabase: SendSupabase,
-  accountId: string,
-  userId: string,
-  contactId: string,
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  accountId: string, userId: string, contactId: string, configId?: string | null,
 ): Promise<string | null> {
-  const { data: existing } = await supabase
-    .from('conversations')
-    .select('id')
-    .eq('account_id', accountId)
-    .eq('contact_id', contactId)
-    .maybeSingle()
-
-  if (existing) return existing.id
-
-  const { data: created, error } = await supabase
-    .from('conversations')
-    .insert({
-      account_id: accountId,
-      user_id: userId,
-      contact_id: contactId,
-    })
-    .select('id')
-    .single()
-
-  if (error) {
-    console.error('Error creating conversation for contact send:', error.message)
-    return null
-  }
-
-  return created.id
+  const config = await getWhatsAppConfig(supabase, accountId, configId);
+  if (!config) return null;
+  const lookup = () => supabase.from('conversations').select('id')
+    .eq('account_id', accountId).eq('contact_id', contactId)
+    .eq('whatsapp_config_id', config.id).limit(1).maybeSingle();
+  const { data: existing, error: lookupError } = await lookup();
+  if (lookupError) return null;
+  if (existing) return existing.id;
+  const { data: created, error } = await supabase.from('conversations')
+    .insert({ account_id: accountId, user_id: userId, contact_id: contactId, whatsapp_config_id: config.id })
+    .select('id').single();
+  if (isUniqueViolation(error)) return (await lookup()).data?.id ?? null;
+  return error ? null : created?.id ?? null;
 }

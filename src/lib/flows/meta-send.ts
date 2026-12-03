@@ -1,3 +1,4 @@
+import { getConversationWhatsAppConfig } from '@/lib/whatsapp/config';
 import {
   sendInteractiveButtons,
   sendInteractiveList,
@@ -82,12 +83,8 @@ export async function engineSendText(
     throw new Error(`contact phone invalid: ${contact.phone}`)
   }
 
-  const { data: config, error: configErr } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', args.accountId)
-    .single()
-  if (configErr || !config) {
+  const config = await getConversationWhatsAppConfig(db, args.accountId, args.conversationId)
+  if (!config || config.status === 'disconnected') {
     throw new Error('WhatsApp not configured for this account')
   }
 
@@ -192,12 +189,8 @@ export async function engineSendMedia(
     throw new Error(`contact phone invalid: ${contact.phone}`)
   }
 
-  const { data: config, error: configErr } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', args.accountId)
-    .single()
-  if (configErr || !config) {
+  const config = await getConversationWhatsAppConfig(db, args.accountId, args.conversationId)
+  if (!config || config.status === 'disconnected') {
     throw new Error('WhatsApp not configured for this account')
   }
 
@@ -344,12 +337,8 @@ async function sendInteractiveViaMeta(
     throw new Error(`contact phone invalid: ${contact.phone}`)
   }
 
-  const { data: config, error: configErr } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', input.accountId)
-    .single()
-  if (configErr || !config) {
+  const config = await getConversationWhatsAppConfig(db, input.accountId, input.conversationId)
+  if (!config || config.status === 'disconnected') {
     throw new Error('WhatsApp not configured for this account')
   }
 

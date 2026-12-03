@@ -124,6 +124,7 @@ export async function POST(request: Request) {
       .from('whatsapp_config')
       .select('*')
       .eq('account_id', accountId)
+      .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(1)
       .single()
 
     if (configError || !config) {

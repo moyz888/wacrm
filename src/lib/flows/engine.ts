@@ -195,29 +195,25 @@ export function evaluateConditionPredicate(args: {
 
 type AdminClient = ReturnType<typeof supabaseAdmin>;
 
-async function loadActiveRunForContact(
+async function loadActiveRunForConversation(
   db: AdminClient,
   accountId: string,
   contactId: string,
+  conversationId: string,
 ): Promise<FlowRunRow | null> {
-  // The partial unique index `idx_one_active_run_per_contact` was
-  // rebuilt in migration 017 over `(account_id, contact_id)` — so
-  // "two active runs for one contact in one account" is impossible
-  // by design. But a future migration glitch or manual SQL could
-  // create one, and .maybeSingle() throws on >1 row — which would
-  // kill dispatch for that contact's webhook entirely. .limit(1) is
-  // forgiving: pick the newest, let the cron sweep clean up the
-  // stale one.
+  // Each receiving conversation has its own active run, including when
+  // one customer writes to two business numbers in the same account.
   const { data, error } = await db
     .from("flow_runs")
     .select("*")
     .eq("account_id", accountId)
     .eq("contact_id", contactId)
+    .eq("conversation_id", conversationId)
     .eq("status", "active")
     .order("started_at", { ascending: false })
     .limit(1);
   if (error) {
-    console.error("[flows] loadActiveRunForContact error:", error.message);
+    console.error("[flows] loadActiveRunForConversation error:", error.message);
     return null;
   }
   const rows = (data as FlowRunRow[] | null) ?? [];
@@ -869,10 +865,11 @@ export async function dispatchInboundToFlows(
 ): Promise<DispatchInboundResult> {
   const db = supabaseAdmin();
   try {
-    const activeRun = await loadActiveRunForContact(
+    const activeRun = await loadActiveRunForConversation(
       db,
       input.accountId,
       input.contactId,
+      input.conversationId,
     );
 
     // Idempotency — only matters if there's already a run for this

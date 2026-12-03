@@ -1,3 +1,5 @@
+import { getWhatsAppConfig } from '@/lib/whatsapp/config';
+import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
@@ -60,7 +62,7 @@ function supabaseAdmin() {
  *   { connected: false, reason: 'token_corrupted',  message: '...', needs_reset: true }
  *   { connected: false, reason: 'meta_api_error',   message: '...' }
  */
-export async function GET() {
+export async function GET(request?: Request) {
   try {
     const supabase = await createClient()
 
@@ -85,19 +87,8 @@ export async function GET() {
       )
     }
 
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('phone_number_id, access_token, status')
-      .eq('account_id', accountId)
-      .maybeSingle()
-
-    if (configError) {
-      console.error('Error fetching whatsapp_config:', configError)
-      return NextResponse.json(
-        { connected: false, reason: 'db_error', message: 'Failed to fetch configuration' },
-        { status: 200 }
-      )
-    }
+    const config = await getWhatsAppConfig(supabase, accountId,
+      request ? new URL(request.url).searchParams.get('config_id') : null)
 
     if (!config) {
       return NextResponse.json(
@@ -165,27 +156,26 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   try {
-    const supabase = await createClient()
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const accountId = await resolveAccountId(supabase, user.id)
-    if (!accountId) {
-      return NextResponse.json(
-        { error: 'Your profile is not linked to an account.' },
-        { status: 403 },
-      )
-    }
-
+    const { supabase, accountId, userId } = await requireRole('admin')
     const body = await request.json()
-    const { phone_number_id, waba_id, access_token, verify_token, pin } = body
+    const { phone_number_id, waba_id, verify_token, pin, config_id, reuse_config_id } = body
+    let { access_token } = body
+    if (typeof phone_number_id !== 'string' || !/^\d+$/.test(phone_number_id)) {
+      return NextResponse.json({ error: 'A valid Phone Number ID is required' }, { status: 400 })
+    }
+    // Updating is explicit; adding a different phone must never replace the old line.
+    let existingQuery = supabase.from('whatsapp_config').select('*').eq('account_id', accountId)
+    existingQuery = config_id ? existingQuery.eq('id', config_id) : existingQuery.eq('phone_number_id', phone_number_id)
+    const { data: existing, error: existingError } = await existingQuery.maybeSingle()
+    if (existingError) return NextResponse.json({ error: 'Could not load line' }, { status: 400 })
+    if (config_id && (!existing || existing.phone_number_id !== phone_number_id)) {
+      return NextResponse.json({ error: 'Use Add number to connect a different WhatsApp number.' }, { status: 400 })
+    }
+    let tokenSource = existing
+    if (!access_token && !tokenSource && reuse_config_id) {
+      tokenSource = await getWhatsAppConfig(supabase, accountId, reuse_config_id)
+    }
+    if (!access_token && tokenSource) access_token = decrypt(tokenSource.access_token)
 
     if (!access_token || !phone_number_id) {
       return NextResponse.json(
@@ -256,7 +246,7 @@ export async function POST(request: Request) {
     let encryptedVerifyToken: string | null
     try {
       encryptedAccessToken = encrypt(access_token)
-      encryptedVerifyToken = verify_token ? encrypt(verify_token) : null
+      encryptedVerifyToken = verify_token ? encrypt(verify_token) : (existing?.verify_token ?? tokenSource?.verify_token ?? null)
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown encryption error'
       console.error('Encryption failed:', message)
@@ -272,11 +262,6 @@ export async function POST(request: Request) {
     // Look up any pre-existing row for this account so we know whether
     // this number is already registered with Meta — if so we can skip
     // /register when the user didn't provide a PIN this time around.
-    const { data: existing } = await supabase
-      .from('whatsapp_config')
-      .select('id, registered_at, phone_number_id')
-      .eq('account_id', accountId)
-      .maybeSingle()
 
     const sameNumber =
       existing?.phone_number_id === phone_number_id &&
@@ -289,14 +274,14 @@ export async function POST(request: Request) {
     // when the same number is already registered and no PIN was
     // supplied — re-registering an already-active number with a
     // stale PIN would actually fail and undo the active subscription.
-    let registeredAt: string | null = existing?.registered_at ?? null
+    let registeredAt: string | null = existing?.registered_at ?? (phoneInfo.status === 'CONNECTED' ? new Date().toISOString() : null)
     let registrationError: string | null = null
     // True when registration was deliberately skipped because no PIN
     // was supplied (see below). Distinct from registrationError — this
     // is not a failure, just an incomplete-but-valid save.
     let registrationSkipped = false
 
-    const needsRegistration = !sameNumber || (typeof pin === 'string' && pin.length > 0)
+    const needsRegistration = (!sameNumber && phoneInfo.status !== 'CONNECTED') || (typeof pin === 'string' && pin.length > 0)
     if (needsRegistration) {
       if (!pin) {
         // No PIN provided. Meta TEST numbers (Developer Console) are
@@ -355,6 +340,7 @@ export async function POST(request: Request) {
     // user through a retry.
     const baseRow = {
       phone_number_id,
+      display_phone_number: phoneInfo.display_phone_number,
       waba_id: waba_id || null,
       access_token: encryptedAccessToken,
       verify_token: encryptedVerifyToken,
@@ -371,6 +357,7 @@ export async function POST(request: Request) {
         .from('whatsapp_config')
         .update(baseRow)
         .eq('account_id', accountId)
+        .eq('id', existing.id)
 
       if (updateError) {
         console.error('Error updating whatsapp_config:', updateError)
@@ -381,14 +368,13 @@ export async function POST(request: Request) {
       }
     } else {
       // Insert with both columns: `account_id` is the tenancy key
-      // (NOT NULL post-017, UNIQUE so duplicates trip the constraint
-      // up-front), `user_id` is the audit column identifying which
+      // (NOT NULL post-017), `user_id` is the audit column identifying which
       // member of the account saved the config.
       const { error: insertError } = await supabase
         .from('whatsapp_config')
         .insert({
           account_id: accountId,
-          user_id: user.id,
+          user_id: userId,
           ...baseRow,
         })
 
@@ -427,7 +413,7 @@ export async function POST(request: Request) {
     })
   } catch (error) {
     console.error('Error in WhatsApp config POST:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return toErrorResponse(error)
   }
 }
 
@@ -438,43 +424,30 @@ export async function POST(request: Request) {
  * Used by the "Reset Configuration" button to recover from a corrupted
  * encrypted token (mismatched ENCRYPTION_KEY across environments).
  */
-export async function DELETE() {
+export async function DELETE(request?: Request) {
   try {
-    const supabase = await createClient()
-
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser()
-
-    if (authError || !user) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
-
-    const accountId = await resolveAccountId(supabase, user.id)
-    if (!accountId) {
-      return NextResponse.json(
-        { error: 'Your profile is not linked to an account.' },
-        { status: 403 },
-      )
-    }
+    const { supabase, accountId } = await requireRole('admin')
+    const config = await getWhatsAppConfig(supabase, accountId,
+      request ? new URL(request.url).searchParams.get('config_id') : null)
+    if (!config) return NextResponse.json({ error: 'Line not found' }, { status: 404 })
 
     const { error: deleteError } = await supabase
       .from('whatsapp_config')
       .delete()
       .eq('account_id', accountId)
+      .eq('id', config.id)
 
     if (deleteError) {
       console.error('Error deleting whatsapp_config:', deleteError)
       return NextResponse.json(
-        { error: 'Failed to delete configuration' },
-        { status: 500 }
+        { error: 'This line has conversation history. Re-enter its access token to repair the connection; its history must keep the original number.' },
+        { status: 409 }
       )
     }
 
     return NextResponse.json({ success: true })
   } catch (error) {
     console.error('Error in WhatsApp config DELETE:', error)
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 })
+    return toErrorResponse(error)
   }
 }

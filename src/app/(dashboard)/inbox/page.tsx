@@ -204,6 +204,7 @@ function InboxPageInner() {
         .from("whatsapp_config")
         .select("status")
         .eq("account_id", accountId)
+        .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(1)
         .maybeSingle();
 
       setWhatsappConnected(data?.status === "connected");

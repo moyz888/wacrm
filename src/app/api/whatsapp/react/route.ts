@@ -1,3 +1,4 @@
+import { getConversationWhatsAppConfig } from '@/lib/whatsapp/config';
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
@@ -89,13 +90,9 @@ export async function POST(request: Request) {
     }
 
     // WhatsApp config + access token. Account-scoped post-multi-user.
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('phone_number_id, access_token')
-      .eq('account_id', accountId)
-      .single();
+    const config = await getConversationWhatsAppConfig(supabase, accountId, targetMessage.conversation_id);
 
-    if (configError || !config) {
+    if (!config || config.status === 'disconnected') {
       return NextResponse.json(
         { error: 'WhatsApp not configured.' },
         { status: 400 },

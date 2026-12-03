@@ -922,6 +922,9 @@ export function MessageThread({
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-foreground">{displayName}</h2>
             <p className="truncate text-xs text-muted-foreground">{contact.phone}</p>
+            {conversation.whatsapp_line && <p className="truncate text-xs text-primary">
+              WhatsApp: {conversation.whatsapp_line.display_phone_number || conversation.whatsapp_line.phone_number_id}
+            </p>}
           </div>
           {/* Session timer badge — hidden on the narrowest phones so
               the name + back arrow keep their room. */}

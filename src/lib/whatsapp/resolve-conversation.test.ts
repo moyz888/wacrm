@@ -56,7 +56,7 @@ function makeDb(script: Script): SupabaseClient {
         convLookupCalls++;
         return Promise.resolve({ data: row ? [row] : [], error: null });
       }
-      return Promise.resolve({ data: [], error: null });
+      return builder;
     },
     like: () => {
       const data = script.contactCandidatesByCall

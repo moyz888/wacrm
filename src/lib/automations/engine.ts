@@ -500,7 +500,7 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         .from('conversations')
         .update({ assigned_agent_id: agentId })
         .eq('account_id', args.automation.account_id)
-        .eq('contact_id', args.contactId)
+        .eq('id', await resolveConversationId(args))
       return `assigned to ${agentId}`
     }
 
@@ -615,7 +615,7 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         .from('conversations')
         .update({ status: 'closed', updated_at: new Date().toISOString() })
         .eq('account_id', args.automation.account_id)
-        .eq('contact_id', args.contactId)
+        .eq('id', await resolveConversationId(args))
       return 'conversation closed'
     }
 
