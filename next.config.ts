@@ -13,7 +13,7 @@ const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
  *
  * The rest of the headers are straight blocks, safe to enforce today:
  *   - HSTS: only meaningful on HTTPS (no-op on http://localhost).
- *   - X-Content-Type-Options / X-Frame-Options / Referrer-Policy:
+ *   - X-Content-Type-Options / Referrer-Policy:
  *     baseline OWASP hardening, no behavioural cost.
  *   - Permissions-Policy: we don't use camera / microphone / etc, so
  *     deny them. A supply-chain compromise or a forgotten plugin
@@ -25,7 +25,6 @@ const SECURITY_HEADERS = [
     value: "max-age=63072000; includeSubDomains; preload",
   },
   { key: "X-Content-Type-Options", value: "nosniff" },
-  { key: "X-Frame-Options", value: "DENY" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   {
     // Microphone is allowed for same-origin (`self`) so the inbox
@@ -56,7 +55,6 @@ const SECURITY_HEADERS = [
       // Supabase REST + realtime (WSS). All Meta API calls happen
       // server-side, so graph.facebook.com does not belong here.
       "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
-      "frame-ancestors 'none'",
       "base-uri 'self'",
       "form-action 'self'",
     ].join("; "),
@@ -156,6 +154,32 @@ const nextConfig: NextConfig = {
         // policy don't hurt).
         source: "/:path*",
         headers: [...SECURITY_HEADERS],
+      },
+      {
+        // The existing Easypanel origin and every other host remain
+        // non-embeddable. Use a real CSP as well as the legacy header:
+        // frame-ancestors is not enforced in a report-only policy.
+        source: "/:path*",
+        missing: [{ type: "host", value: "crm\\.vincula\\.vip" }],
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+        ],
+      },
+      {
+        // Only the dedicated CRM subdomain may appear inside Vincula.
+        // Do not use wildcard hosts or relax authentication/cookies.
+        // CSP replaces X-Frame-Options here because DENY/SAMEORIGIN
+        // cannot express this exact cross-origin parent allowlist.
+        source: "/:path*",
+        has: [{ type: "host", value: "crm\\.vincula\\.vip" }],
+        headers: [
+          {
+            key: "Content-Security-Policy",
+            value:
+              "frame-ancestors https://vincula.vip https://costos-y-proformas-ec.gptzecay.chatgpt.site",
+          },
+        ],
       },
     ];
   },
