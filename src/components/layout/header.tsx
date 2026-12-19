@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { accountEmailDisplay } from '@/lib/account/vincula-display';
 import { LogOut, Menu, Settings as SettingsIcon, User } from "lucide-react";
 import {
   Avatar,
@@ -106,7 +107,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
               {profile?.full_name ?? t("defaultUser")}
             </p>
             <p className="truncate text-xs text-muted-foreground">
-              {profile?.email ?? ""}
+              {accountEmailDisplay(profile?.email)}
             </p>
           </div>
           <DropdownMenuSeparator className="bg-border" />

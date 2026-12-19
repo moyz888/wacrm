@@ -1,4 +1,5 @@
 'use client';
+import { accountEmailDisplay } from '@/lib/account/vincula-display';
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight, Loader2 } from 'lucide-react';
@@ -142,8 +143,8 @@ export function SettingsOverview({
     };
   }, [user?.id, accountId, canManageMembers]);
 
-  const displayName = profile?.full_name || profile?.email || t('yourAccount');
-  const initial = (profile?.full_name || profile?.email || 'U').charAt(0).toUpperCase();
+  const displayName = profile?.full_name || accountEmailDisplay(profile?.email) || t('yourAccount');
+  const initial = (profile?.full_name || accountEmailDisplay(profile?.email) || 'U').charAt(0).toUpperCase();
   const roleMeta = accountRole ? ROLE_META[accountRole] : null;
   const RoleIcon = roleMeta?.icon;
 
@@ -238,7 +239,7 @@ export function SettingsOverview({
           </div>
           {profile?.email ? (
             <div className="truncate text-sm text-muted-foreground">
-              {profile.email}
+              {accountEmailDisplay(profile.email)}
             </div>
           ) : null}
         </div>

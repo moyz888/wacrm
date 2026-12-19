@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect } from "react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
+import { accountEmailDisplay } from '@/lib/account/vincula-display';
 import { useTotalUnread } from "@/hooks/use-total-unread";
 import { useUnreadNotifications } from "@/hooks/use-unread-notifications";
 import {
@@ -350,7 +351,7 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                   {profile?.full_name ?? t("defaultUser")}
                 </p>
                 <p className="truncate text-xs text-muted-foreground">
-                  {profile?.email ?? ""}
+                  {accountEmailDisplay(profile?.email)}
                 </p>
               </div>
             </DropdownMenuTrigger>

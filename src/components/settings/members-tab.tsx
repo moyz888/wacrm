@@ -1,4 +1,5 @@
 'use client';
+import { accountEmailDisplay } from '@/lib/account/vincula-display';
 
 // ============================================================
 // MembersTab — Settings → Members
@@ -393,7 +394,7 @@ export function MembersTab() {
                       </div>
                       {member.email && (
                         <p className="truncate text-xs text-muted-foreground">
-                          {member.email}
+                          {accountEmailDisplay(member.email)}
                         </p>
                       )}
                     </div>
