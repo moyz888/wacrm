@@ -14,6 +14,8 @@ let refreshedCookies: Array<{
   value: string;
   options: Record<string, unknown>;
 }> = [];
+const gate = vi.hoisted(() => ({ valid: true }));
+vi.mock('@/lib/flows/admin-client', () => ({ supabaseAdmin: () => ({ rpc: async () => ({ data: gate.valid ? { account_id: 'account', expires_at: new Date(Date.now() + 60_000).toISOString() } : null, error: null }) }) }));
 
 vi.mock("@supabase/ssr", () => ({
   createServerClient: (
@@ -43,6 +45,7 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon-key";
   mockUser = null;
   refreshedCookies = [];
+  gate.valid = true;
 });
 
 afterEach(() => vi.clearAllMocks());
@@ -59,12 +62,12 @@ describe("middleware — refreshed auth cookies survive redirects", () => {
     refreshedCookies = [ROTATED];
 
     const res = await middleware(
-      new NextRequest("https://app.test/login"),
+      new NextRequest("https://crm.vincula.vip/login", { headers: { cookie: '__Host-vincula-crm-gate=' + 'a'.repeat(43) } }),
     );
 
     // Redirect to /dashboard…
     expect(res.status).toBe(307);
-    expect(res.headers.get("location")).toContain("/dashboard");
+    expect(res.headers.get("location")).toBe("https://vincula.vip/");
     // …and the rotated cookie MUST ride along, otherwise the browser keeps
     // replaying the now-consumed refresh token and the session wedges until
     // the user manually clears cookies.
@@ -78,23 +81,23 @@ describe("middleware — refreshed auth cookies survive redirects", () => {
     refreshedCookies = [{ ...ROTATED, value: "cleared" }];
 
     const res = await middleware(
-      new NextRequest("https://app.test/dashboard"),
+      new NextRequest("https://crm.vincula.vip/dashboard"),
     );
 
     expect(res.status).toBe(307);
-    expect(res.headers.get("location")).toContain("/login");
+    expect(res.headers.get("location")).toContain("/vincula/entry");
     expect(res.cookies.get(ROTATED.name)?.value).toBe("cleared");
   });
 
-  it("redirects a signed-in user with an invite token to /join/<token>", async () => {
+  it("does not offer a standalone invitation/login bypass around Vincula", async () => {
     mockUser = { id: "user-1" };
     refreshedCookies = [ROTATED];
 
     const res = await middleware(
-      new NextRequest("https://app.test/login?invite=abc123"),
+      new NextRequest("https://crm.vincula.vip/login?invite=abc123", { headers: { cookie: '__Host-vincula-crm-gate=' + 'a'.repeat(43) } }),
     );
 
-    expect(res.headers.get("location")).toContain("/join/abc123");
+    expect(res.headers.get("location")).toBe("https://vincula.vip/");
     expect(res.cookies.get(ROTATED.name)?.value).toBe(ROTATED.value);
   });
 
@@ -103,7 +106,7 @@ describe("middleware — refreshed auth cookies survive redirects", () => {
     refreshedCookies = [ROTATED];
 
     const res = await middleware(
-      new NextRequest("https://app.test/dashboard"),
+      new NextRequest("https://crm.vincula.vip/dashboard", { headers: { cookie: '__Host-vincula-crm-gate=' + 'a'.repeat(43) } }),
     );
 
     // No redirect — the normal NextResponse.next() already carries cookies.

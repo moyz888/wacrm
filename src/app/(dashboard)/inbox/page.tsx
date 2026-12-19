@@ -16,6 +16,7 @@ import { ContactSidebar } from "@/components/inbox/contact-sidebar";
 import { toast } from "sonner";
 import { WifiOff } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { parseInboxDeepLink } from "@/lib/inbox/deep-link";
 
 // Remembers the agent's show/hide choice for the desktop contact panel
 // across reloads and sessions (device-scoped, like the theme prefs).
@@ -41,7 +42,10 @@ function InboxPageInner() {
    * dashboard's recent-conversations list so the right thread opens
    * automatically instead of showing the empty center panel.
    */
-  const deepLinkConvId = searchParams.get("c");
+  const deepLink = parseInboxDeepLink(searchParams);
+  const deepLinkConvId = deepLink?.kind === "conversation" ? deepLink.conversationId : null;
+  const deepLinkContactId = deepLink?.kind === "contact" ? deepLink.contactId : null;
+  const deepLinkLineId = deepLink?.kind === "contact" ? deepLink.lineId : null;
 
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConversation, setActiveConversation] =
@@ -95,6 +99,10 @@ function InboxPageInner() {
   // back to the deep-linked conversation if they've already clicked
   // elsewhere.
   const autoSelectedForDeepLinkRef = useRef<string | null>(null);
+  const openedContactDeepLinkRef = useRef<string | null>(null);
+  // Invalidate pending URL loads synchronously on selection/back, before
+  // React commits the new URL and runs the previous effect's cleanup.
+  const selectionGenerationRef = useRef(0);
 
   // Tracks conversations whose hydrate fetch is currently in flight. The
   // conv-INSERT and the first-message-INSERT events both call into
@@ -414,7 +422,6 @@ function InboxPageInner() {
         autoSelectedForDeepLinkRef.current !== deepLinkConvId &&
         loaded.length > 0
       ) {
-        autoSelectedForDeepLinkRef.current = deepLinkConvId;
         // If the deep-linked conversation is already the active one
         // (e.g. because the user clicked it in the list and we
         // router.replace()'d the URL, which made the ConversationList
@@ -424,9 +431,13 @@ function InboxPageInner() {
         // conversationId didn't change, MessageThread wouldn't
         // refetch. The thread would read "No messages yet" until a
         // full page reload rehydrated state from scratch.
-        if (activeConversation?.id === deepLinkConvId) return;
+        if (activeConversation?.id === deepLinkConvId) {
+          autoSelectedForDeepLinkRef.current = deepLinkConvId;
+          return;
+        }
         const match = loaded.find((c) => c.id === deepLinkConvId);
         if (match) {
+          autoSelectedForDeepLinkRef.current = deepLinkConvId;
           setActiveConversation(match);
           setActiveContact(match.contact ?? null);
           setMessages([]);
@@ -449,6 +460,7 @@ function InboxPageInner() {
 
   const handleSelectConversation = useCallback(
     (conv: Conversation) => {
+      selectionGenerationRef.current += 1;
       // Re-clicking the already-active conversation would clear the
       // messages array, but the fetch effect in MessageThread only re-runs
       // when conversationId changes — so messages would stay empty until
@@ -493,6 +505,7 @@ function InboxPageInner() {
   // back. Also clears the ?c= param so a refresh lands on the list
   // instead of re-opening the thread the user just backed out of.
   const handleCloseConversation = useCallback(() => {
+    selectionGenerationRef.current += 1;
     setActiveConversation(null);
     setActiveContact(null);
     setMessages([]);
@@ -501,6 +514,75 @@ function InboxPageInner() {
     autoSelectedForDeepLinkRef.current = null;
     router.replace("/inbox", { scroll: false });
   }, [router]);
+
+  // A linked conversation can be outside the first page returned by the
+  // general inbox list. Load it by its exact id under the signed-in user's
+  // RLS instead of silently leaving Clientes on an unrelated empty inbox.
+  useEffect(() => {
+    if (!deepLinkConvId || autoSelectedForDeepLinkRef.current === deepLinkConvId) return;
+    const selectionGeneration = selectionGenerationRef.current;
+    let cancelled = false;
+    const load = async () => {
+      const { data, error } = await createClient().from("conversations")
+        .select(CONVERSATION_SELECT).eq("id", deepLinkConvId).maybeSingle();
+      if (cancelled || selectionGenerationRef.current !== selectionGeneration ||
+        autoSelectedForDeepLinkRef.current === deepLinkConvId) return;
+      autoSelectedForDeepLinkRef.current = deepLinkConvId;
+      if (error || !data) {
+        toast.error("No se pudo abrir la conversación de este cliente.");
+        return;
+      }
+      const conversation = normalizeConversation(data);
+      setConversations(previous => previous.some(row => row.id === conversation.id)
+        ? previous : [conversation, ...previous]);
+      handleSelectConversation(conversation);
+    };
+    void load();
+    return () => { cancelled = true; };
+  }, [deepLinkConvId, handleSelectConversation]);
+
+  // Resolve a contact-only link on actual navigation, never on prefetch or
+  // during the read-only Clientes matching request. The POST uses the current
+  // CRM session and verifies both contact and sending line within its account.
+  useEffect(() => {
+    if (!deepLinkContactId || !deepLinkLineId) return;
+    const key = `${deepLinkContactId}:${deepLinkLineId}`;
+    if (openedContactDeepLinkRef.current === key) return;
+    const selectionGeneration = selectionGenerationRef.current;
+    const controller = new AbortController();
+    let cancelled = false;
+    const open = async () => {
+      try {
+        const response = await fetch("/api/inbox/conversations/open", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ contactId: deepLinkContactId, whatsappConfigId: deepLinkLineId }),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Conversation unavailable");
+        const result = await response.json();
+        if (cancelled || selectionGenerationRef.current !== selectionGeneration) return;
+        const target = parseInboxDeepLink(new URLSearchParams({ c: result.conversationId }));
+        if (target?.kind !== "conversation") throw new Error("Invalid conversation");
+        const { data, error } = await createClient().from("conversations")
+          .select(CONVERSATION_SELECT).eq("id", target.conversationId)
+          .eq("contact_id", deepLinkContactId).eq("whatsapp_config_id", deepLinkLineId).maybeSingle();
+        if (error || !data) throw new Error("Conversation unavailable");
+        if (cancelled || selectionGenerationRef.current !== selectionGeneration) return;
+        openedContactDeepLinkRef.current = key;
+        const conversation = normalizeConversation(data);
+        setConversations(previous => previous.some(row => row.id === conversation.id)
+          ? previous : [conversation, ...previous]);
+        handleSelectConversation(conversation);
+      } catch {
+        if (cancelled || selectionGenerationRef.current !== selectionGeneration) return;
+        openedContactDeepLinkRef.current = key;
+        toast.error("No se pudo abrir la conversación de este cliente.");
+      }
+    };
+    void open();
+    return () => { cancelled = true; controller.abort(); };
+  }, [deepLinkContactId, deepLinkLineId, handleSelectConversation]);
 
 
   const handleMessagesLoaded = useCallback((loaded: Message[]) => {
