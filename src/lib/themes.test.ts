@@ -21,7 +21,8 @@ function boot(saved: Pick<Storage, "getItem" | "setItem">) {
 describe("Vincula appearance upgrade", () => {
   it("starts light and replaces the legacy phone defaults before painting", () => {
     expect([DEFAULT_THEME, DEFAULT_MODE]).toEqual(["vincula", "light"]);
-    for (const initial of [{}, { [STORAGE_KEY]: "violet", [MODE_STORAGE_KEY]: "dark" }]) {
+    const cases: Record<string, string>[] = [{}, { [STORAGE_KEY]: "violet", [MODE_STORAGE_KEY]: "dark" }];
+    for (const initial of cases) {
       const saved = storage(initial);
       expect(readAppearancePreferences(saved)).toEqual(defaults);
       expect(boot(saved)).toEqual({ theme: "vincula", mode: "light" });
