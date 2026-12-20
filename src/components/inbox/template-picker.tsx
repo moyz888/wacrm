@@ -83,6 +83,7 @@ export function TemplatePicker({
 
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [selected, setSelected] = useState<MessageTemplate | null>(null);
   const [params, setParams] = useState<string[]>([]);
   const [headerText, setHeaderText] = useState<string>("");
@@ -94,37 +95,32 @@ export function TemplatePicker({
     let cancelled = false;
     (async () => {
       setLoading(true);
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      setLoadFailed(false);
+      try {
+        const supabase = createClient();
+        const {
+          data: { user },
+          error: authError,
+        } = await supabase.auth.getUser();
+        if (authError || !user) throw authError ?? new Error("Session unavailable");
 
-      if (!user) {
-        if (!cancelled) {
-          setTemplates([]);
-          setLoading(false);
-        }
-        return;
-      }
-
-      // Scope by RLS (message_templates_select → is_account_member), NOT by
-      // user_id. Templates are account-owned, so filtering on the caller's
-      // user_id hid templates that a teammate created — leaving them unable
-      // to send approved templates in a shared account.
-      const { data, error } = await supabase
-        .from("message_templates")
-        .select("*")
-        .eq("status", "APPROVED")
-        .order("created_at", { ascending: false });
-
-      if (cancelled) return;
-      if (error) {
+        // Templates belong to the shared account. RLS scopes this query
+        // to the user's account membership instead of template author.
+        const { data, error } = await supabase
+          .from("message_templates")
+          .select("*")
+          .eq("status", "APPROVED")
+          .order("created_at", { ascending: false });
+        if (error) throw error;
+        if (!cancelled) setTemplates(data ?? []);
+      } catch (error) {
+        if (cancelled) return;
         console.error("Failed to fetch templates:", error);
+        setLoadFailed(true);
         setTemplates([]);
-      } else {
-        setTemplates((data as MessageTemplate[]) ?? []);
+      } finally {
+        if (!cancelled) setLoading(false);
       }
-      setLoading(false);
     })();
 
     return () => {
@@ -146,15 +142,6 @@ export function TemplatePicker({
 
   function pickTemplate(template: MessageTemplate) {
     const slots = collectVariableSlots(template);
-    const noInputsNeeded =
-      slots.bodyVars.length === 0 &&
-      slots.headerVarCount === 0 &&
-      slots.urlButtonSlots.length === 0;
-    if (noInputsNeeded) {
-      onSelect(template, { body: [] });
-      handleOpenChange(false);
-      return;
-    }
     setSelected(template);
     setParams(new Array(slots.bodyVars.length).fill(""));
     setHeaderText("");
@@ -178,6 +165,11 @@ export function TemplatePicker({
     () => (selected ? collectVariableSlots(selected) : null),
     [selected],
   );
+  const needsInput = slots && (
+    slots.bodyVars.length > 0 ||
+    slots.headerVarCount > 0 ||
+    slots.urlButtonSlots.length > 0
+  );
   const canConfirm =
     !!selected &&
     !!slots &&
@@ -197,7 +189,7 @@ export function TemplatePicker({
           </DialogTitle>
           <DialogDescription className="text-muted-foreground">
             {selected
-              ? t("fillPlaceholders")
+              ? t(needsInput ? "fillPlaceholders" : "reviewTemplate")
               : t("pickTemplate")}
           </DialogDescription>
         </DialogHeader>
@@ -207,6 +199,11 @@ export function TemplatePicker({
             {loading ? (
               <div className="flex items-center justify-center py-8">
                 <Loader2 className="h-5 w-5 animate-spin text-primary" />
+              </div>
+            ) : loadFailed ? (
+              <div role="status" className="rounded-md border border-border bg-background/50 p-6 text-center">
+                <p className="text-sm text-popover-foreground">{t("loadError")}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{t("loadErrorHint")}</p>
               </div>
             ) : templates.length === 0 ? (
               <div className="rounded-md border border-border bg-background/50 p-6 text-center">
@@ -252,7 +249,7 @@ export function TemplatePicker({
           <div className="space-y-3">
             <div className="rounded-md border border-border bg-background/50 p-3">
               <p className="mb-1 text-xs text-muted-foreground">{t("preview")}</p>
-              <p className="whitespace-pre-wrap text-sm text-popover-foreground">
+              <p className="whitespace-pre-wrap break-words text-sm text-popover-foreground">
                 {renderBodyPreview(selected.body_text, params)}
               </p>
               {selected.footer_text && (

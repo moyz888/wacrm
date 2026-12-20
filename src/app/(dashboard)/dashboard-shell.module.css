@@ -1,0 +1,10 @@
+.inboxShell {
+  height: 100vh;
+  height: 100dvh;
+}
+
+@media (max-width: 63.999rem) {
+  .inboxShell {
+    max-height: var(--crm-inbox-visible-height, none);
+  }
+}

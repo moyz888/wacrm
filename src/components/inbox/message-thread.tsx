@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useState, useEffect, useLayoutEffect, useCallback, useRef, useMemo } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { usePresence } from "@/hooks/use-presence";
@@ -28,7 +28,7 @@ import {
   PanelRightOpen,
   PanelRightClose,
 } from "lucide-react";
-import { format, isToday, isYesterday, differenceInHours } from "date-fns";
+import { format, isToday, isYesterday } from "date-fns";
 import { useTranslations } from "next-intl";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -53,6 +53,7 @@ import { TemplatePicker } from "./template-picker";
 import { AiThreadBanner } from "./ai-thread-banner";
 import { buildReplyPreview } from "./reply-quote";
 import { renderTemplateBody } from "@/lib/whatsapp/template-body";
+import { latestCustomerTimestamp, serviceWindowRemaining } from "@/lib/whatsapp/service-window";
 import { toast } from "sonner";
 
 interface ReplyDraft {
@@ -137,17 +138,8 @@ const STATUS_OPTIONS: { label: string; value: ConversationStatus; color: string 
   { label: "Closed", value: "closed", color: "text-muted-foreground" },
 ];
 
-/**
- * WhatsApp-style doodle background applied to the chat area (both the
- * active thread and the empty state). The SVG tile lives at
- * `/public/inbox-doodle.svg`; the slate-950 colour sits underneath so
- * the doodles read as a subtle pattern rather than a stark grid.
- *
- * Defined once at module scope so the two render paths can't drift —
- * if we ever switch the asset, both spots update together.
- */
-const DOODLE_BG_CLASSES =
-  "bg-background bg-[url('/inbox-doodle.svg')] bg-repeat";
+const CHAT_BACKGROUND_CLASSES =
+  "bg-[color:var(--chat-background,var(--background))] [background-image:var(--chat-pattern-image,none)] bg-repeat";
 
 export function MessageThread({
   conversation,
@@ -172,6 +164,7 @@ export function MessageThread({
   const { getPresence, getRow, now } = usePresence();
   const [loading, setLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [reactions, setReactions] = useState<MessageReaction[]>([]);
@@ -231,32 +224,54 @@ export function MessageThread({
     };
   }, []);
 
-  // 24-hour session timer
-  const sessionInfo = useMemo(() => {
-    if (!messages.length) return { expired: false, remaining: "" };
+  const conversationId = conversation?.id;
+  const [windowSnapshot, setWindowSnapshot] = useState<{
+    conversationId: string;
+    latestOnServer: string | null;
+  } | null>(null);
+  const currentWindow = windowSnapshot?.conversationId === conversationId ? windowSnapshot : null;
+  const lastCustomerAt = useMemo(
+    () => latestCustomerTimestamp(messages, conversationId, currentWindow?.latestOnServer ?? null),
+    [messages, conversationId, currentWindow],
+  );
+  const windowChecking = !currentWindow && !lastCustomerAt;
+  const remainingMs = serviceWindowRemaining(lastCustomerAt, now);
+  const sessionExpired = !windowChecking && remainingMs === 0;
+  const windowLabel = windowChecking
+    ? ""
+    : !lastCustomerAt
+      ? tTimer("noCustomerMessages")
+      : sessionExpired
+        ? tTimer("expired")
+        : remainingMs >= 3_600_000
+          ? tTimer("xhRemaining", { hours: Math.floor(remainingMs / 3_600_000) })
+          : tTimer("xmRemaining", { minutes: Math.ceil(remainingMs / 60_000) });
 
-    // Find last customer message
-    const lastCustomerMsg = [...messages]
-      .reverse()
-      .find((m) => m.sender_type === "customer");
+  useEffect(() => {
+    if (!conversationId) return;
+    let cancelled = false;
 
-    if (!lastCustomerMsg) return { expired: true, remaining: "No customer messages" };
+    // Message history is capped by the Data API. Read only the most recent
+    // incoming timestamp independently of which messages fit in the thread.
+    createClient()
+      .from("messages")
+      .select("created_at")
+      .eq("conversation_id", conversationId)
+      .eq("sender_type", "customer")
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) console.error("Failed to check WhatsApp reply window:", error.message);
+        setWindowSnapshot((previous) => {
+          if (error && previous?.conversationId === conversationId) return previous;
+          return { conversationId, latestOnServer: data?.created_at ?? null };
+        });
+      });
 
-    const hoursSince = differenceInHours(new Date(), new Date(lastCustomerMsg.created_at));
-    const expired = hoursSince >= 24;
-
-    if (expired) {
-      return { expired: true, remaining: tTimer("expired") };
-    }
-
-    const hoursLeft = 24 - hoursSince;
-    const remaining =
-      hoursLeft >= 1
-        ? tTimer("xhRemaining", { hours: Math.floor(hoursLeft) })
-        : tTimer("xmRemaining", { minutes: Math.floor(hoursLeft * 60) });
-
-    return { expired, remaining };
-  }, [messages, tTimer]);
+    return () => { cancelled = true; };
+  }, [conversationId, resyncToken]);
 
   // Store latest callback in a ref so fetchMessages doesn't need to
   // depend on `onMessagesLoaded` — otherwise parent re-renders cause
@@ -270,7 +285,6 @@ export function MessageThread({
     onMessagesLoadedRef.current = onMessagesLoaded;
   });
 
-  const conversationId = conversation?.id;
   const hasUnread = (conversation?.unread_count ?? 0) > 0;
 
   const mediaMessageId =
@@ -455,13 +469,30 @@ export function MessageThread({
       });
   }, [conversationId, hasUnread]);
 
-  // Auto-scroll to bottom on new messages
-  useEffect(() => {
+  useLayoutEffect(() => {
+    followLatest.current = true;
+  }, [conversationId]);
+
+  const scrollToLatest = useCallback(() => {
     if (scrollRef.current) {
       const el = scrollRef.current;
       el.scrollTop = el.scrollHeight;
     }
-  }, [messages]);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (followLatest.current) scrollToLatest();
+  }, [conversationId, messages, scrollToLatest]);
+
+  useEffect(() => {
+    const area = scrollRef.current;
+    if (!area || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (followLatest.current) scrollToLatest();
+    });
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [conversationId, scrollToLatest]);
 
   const handleSend = useCallback(
     async (text: string, replyToId?: string) => {
@@ -860,12 +891,10 @@ export function MessageThread({
     [conversation, onAssignChange],
   );
 
-  // Empty state — same WhatsApp-style doodle background as the active
-  // thread below, so swapping between empty/selected doesn't change the
-  // pattern under the user's eye.
+  // Use the same themed background in the empty and active thread.
   if (!conversation || !contact) {
     return (
-      <div className={cn("flex flex-1 flex-col items-center justify-center", DOODLE_BG_CLASSES)}>
+      <div className={cn("flex flex-1 flex-col items-center justify-center", CHAT_BACKGROUND_CLASSES)}>
         <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted">
           <MessageSquare className="h-8 w-8 text-muted-foreground" />
         </div>
@@ -899,11 +928,11 @@ export function MessageThread({
     // clipped and the hover toolbar overlaps the Tags panel. Letting the
     // root shrink lets the bubbles' break-words / max-w caps apply.
     // Issue #257.
-    <div className={cn("flex min-w-0 flex-1 flex-col", DOODLE_BG_CLASSES)}>
+    <div className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", CHAT_BACKGROUND_CLASSES)}>
       {/* Header — solid card surface sits on top of the doodle so the
           name/avatar/dropdowns stay legible. */}
-      <div className="flex items-center justify-between gap-2 border-b border-border bg-card px-3 py-3 sm:px-4">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+      <div className="flex shrink-0 items-center justify-between gap-1 border-b border-border bg-card px-2 py-1.5 sm:gap-2 sm:px-4 sm:py-3">
+        <div className="flex min-w-0 flex-1 items-center gap-1 sm:gap-3">
           {/* Back-to-list button — mobile only. Hidden on lg+ where the
               conversation list is always visible next to the thread. */}
           {onBack && (
@@ -911,12 +940,12 @@ export function MessageThread({
               type="button"
               onClick={onBack}
               aria-label={t("backToConversations")}
-              className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground lg:hidden"
+              className="flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground sm:size-9 lg:hidden"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
           )}
-          <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
+          <div className="hidden size-9 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground min-[360px]:flex">
             {displayName.charAt(0).toUpperCase()}
           </div>
           <div className="min-w-0">
@@ -928,19 +957,19 @@ export function MessageThread({
           </div>
           {/* Session timer badge — hidden on the narrowest phones so
               the name + back arrow keep their room. */}
-          <Badge
+          {windowLabel && <Badge
             variant="outline"
             className={cn(
               "ml-1 hidden gap-1 border-border text-[10px] sm:inline-flex sm:ml-2",
-              sessionInfo.expired ? "text-red-400" : "text-primary"
+              sessionExpired ? "text-red-400" : "text-primary"
             )}
           >
             <Clock className="h-3 w-3" />
-            {sessionInfo.remaining}
-          </Badge>
+            {windowLabel}
+          </Badge>}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-0.5 sm:gap-2">
           {/* Contact-panel toggle — desktop only. The contact sidebar
               eats a chunk of horizontal width that crowds the thread on
               smaller laptops; this lets agents reclaim it when they just
@@ -981,7 +1010,7 @@ export function MessageThread({
               aria-label={t("refreshConversation")}
               title={t("refresh")}
               className={cn(
-                "inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-60",
+                "inline-flex size-10 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-60 sm:size-7",
               )}
             >
               <RefreshCw
@@ -993,7 +1022,7 @@ export function MessageThread({
           {/* Status dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger className={cn(
-                  "inline-flex items-center justify-center h-7 gap-1 px-2 text-xs rounded-md hover:bg-muted",
+                  "inline-flex min-h-10 items-center justify-center gap-1 rounded-md px-1.5 text-xs hover:bg-muted sm:min-h-7 sm:px-2",
                   currentStatus?.color ?? "text-muted-foreground"
                 )}>
                 {currentStatus ? t(`status${currentStatus.label}`) : t("status")}
@@ -1019,7 +1048,7 @@ export function MessageThread({
           <DropdownMenu>
             <DropdownMenuTrigger
               className={cn(
-                "inline-flex items-center justify-center h-7 gap-1 px-2 text-xs rounded-md hover:bg-muted",
+                "inline-flex min-h-10 min-w-10 items-center justify-center gap-1 rounded-md px-1 text-xs hover:bg-muted sm:min-h-7 sm:min-w-0 sm:px-2",
                 assignedAgentId ? "text-primary" : "text-muted-foreground"
               )}
             >
@@ -1083,8 +1112,15 @@ export function MessageThread({
       </div>
 
       {/* Messages Area */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
-        {loading ? (
+      <div
+        ref={scrollRef}
+        className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 py-3 sm:px-4 sm:py-4"
+        onScroll={(event) => {
+          const area = event.currentTarget;
+          followLatest.current = area.scrollHeight - area.scrollTop - area.clientHeight <= 64;
+        }}
+      >
+        {loading && messages.length === 0 ? (
           <div className="flex items-center justify-center py-12">
             <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
           </div>
@@ -1177,8 +1213,10 @@ export function MessageThread({
 
       {/* Composer */}
       <MessageComposer
+        key={conversation.id}
         conversationId={conversation.id}
-        sessionExpired={sessionInfo.expired}
+        sessionExpired={sessionExpired}
+        sessionChecking={windowChecking}
         onSend={handleSend}
         onSendMedia={handleSendMedia}
         onSendInteractive={handleSendInteractive}

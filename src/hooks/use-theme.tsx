@@ -12,8 +12,9 @@ import {
 import {
   DEFAULT_MODE,
   DEFAULT_THEME,
-  MODE_STORAGE_KEY,
-  STORAGE_KEY,
+  APPEARANCE_STORAGE_KEY,
+  readAppearancePreferences,
+  persistAppearancePreferences,
   isMode,
   isThemeId,
   type Mode,
@@ -31,7 +32,7 @@ import {
  * this Provider mounts the page is already painted correctly. We just
  * read what's there and keep it in sync going forward.
  *
- * Persistence is localStorage only (device-scoped). A future
+ * Persistence uses one versioned localStorage record (device-scoped). A future
  * follow-up could mirror to `profiles.preferences` for cross-device
  * sync, but a per-device choice is also defensible — your phone may
  * deserve a different theme than your laptop.
@@ -55,8 +56,7 @@ function readInitialTheme(): ThemeId {
   const fromAttr = document.documentElement.dataset.theme;
   if (isThemeId(fromAttr)) return fromAttr;
   try {
-    const stored = localStorage.getItem(STORAGE_KEY);
-    if (isThemeId(stored)) return stored;
+    return readAppearancePreferences(localStorage).theme;
   } catch {
     // localStorage can throw in private-browsing / sandboxed contexts.
   }
@@ -68,8 +68,7 @@ function readInitialMode(): Mode {
   const fromAttr = document.documentElement.dataset.mode;
   if (isMode(fromAttr)) return fromAttr;
   try {
-    const stored = localStorage.getItem(MODE_STORAGE_KEY);
-    if (isMode(stored)) return stored;
+    return readAppearancePreferences(localStorage).mode;
   } catch {
     // localStorage can throw in private-browsing / sandboxed contexts.
   }
@@ -86,7 +85,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       document.documentElement.dataset.theme = next;
     }
     try {
-      localStorage.setItem(STORAGE_KEY, next);
+      persistAppearancePreferences(localStorage, { theme: next, mode: readInitialMode() });
     } catch {
       // Same private-browsing edge case as above; the in-memory state
       // still updates so the current tab works for the session.
@@ -99,7 +98,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       document.documentElement.dataset.mode = next;
     }
     try {
-      localStorage.setItem(MODE_STORAGE_KEY, next);
+      persistAppearancePreferences(localStorage, { theme: readInitialTheme(), mode: next });
     } catch {
       // Same private-browsing edge case as above.
     }
@@ -109,27 +108,27 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     setMode(mode === "dark" ? "light" : "dark");
   }, [mode, setMode]);
 
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.mode = mode;
+  }, [theme, mode]);
+
   // Sync from other tabs — change theme or mode in tab A, tab B
   // catches up without a refresh.
   useEffect(() => {
     function onStorage(e: StorageEvent) {
-      if (e.key === STORAGE_KEY) {
-        if (isThemeId(e.newValue) && e.newValue !== theme) {
-          setThemeState(e.newValue);
-          document.documentElement.dataset.theme = e.newValue;
-        }
-        return;
-      }
-      if (e.key === MODE_STORAGE_KEY) {
-        if (isMode(e.newValue) && e.newValue !== mode) {
-          setModeState(e.newValue);
-          document.documentElement.dataset.mode = e.newValue;
-        }
-      }
+      if (e.key !== APPEARANCE_STORAGE_KEY && e.key !== null) return;
+      try {
+        const next = readAppearancePreferences(localStorage);
+        setThemeState(next.theme);
+        setModeState(next.mode);
+        document.documentElement.dataset.theme = next.theme;
+        document.documentElement.dataset.mode = next.mode;
+      } catch { /* Keep the current appearance if storage becomes unavailable. */ }
     }
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
-  }, [theme, mode]);
+  }, []);
 
   return (
     <ThemeContext.Provider value={{ theme, setTheme, mode, setMode, toggleMode }}>

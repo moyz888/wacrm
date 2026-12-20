@@ -1,12 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter, useSelectedLayoutSegment } from "next/navigation";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Header } from "@/components/layout/header";
 import { AccountAccessAlert } from "@/components/layout/account-access-alert";
 import { PresenceHeartbeat } from "@/components/presence/presence-heartbeat";
+import { cn } from "@/lib/utils";
+import styles from "./dashboard-shell.module.css";
 
 // Auth-gated dashboard shell. Extracted from the layout so the layout
 // itself can stay a server component and export metadata (noindex) —
@@ -15,6 +17,9 @@ import { PresenceHeartbeat } from "@/components/presence/presence-heartbeat";
 function DashboardShellInner({ children }: { children: React.ReactNode }) {
   const { user, loading } = useAuth();
   const router = useRouter();
+  const isInbox = useSelectedLayoutSegment() === "inbox";
+  const shellRef = useRef<HTMLDivElement>(null);
+  const ready = !loading && !!user;
 
   // Sidebar drawer state — only used on mobile. On lg+ the sidebar is
   // always visible and this stays at `false` (ignored by the component).
@@ -26,6 +31,29 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
       router.push("/login");
     }
   }, [user, loading, router]);
+
+  useEffect(() => {
+    const shell = shellRef.current;
+    const viewport = window.visualViewport;
+    if (!isInbox || !ready || !shell || !viewport) return;
+
+    const syncVisibleHeight = () => {
+      // Let the browser handle pinch zoom. At the normal scale, cap the
+      // inbox by the visible height when the keyboard reduces it.
+      if (viewport.scale === 1 && viewport.height > 0) {
+        shell.style.setProperty("--crm-inbox-visible-height", `${viewport.height}px`);
+      } else {
+        shell.style.removeProperty("--crm-inbox-visible-height");
+      }
+    };
+
+    syncVisibleHeight();
+    viewport.addEventListener("resize", syncVisibleHeight);
+    return () => {
+      viewport.removeEventListener("resize", syncVisibleHeight);
+      shell.style.removeProperty("--crm-inbox-visible-height");
+    };
+  }, [isInbox, ready]);
 
   if (loading) {
     return (
@@ -41,15 +69,27 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
   if (!user) return null;
 
   return (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <div
+      ref={shellRef}
+      className={cn(
+        "flex overflow-hidden bg-background",
+        isInbox ? styles.inboxShell : "h-screen",
+      )}
+    >
       {/* Reports this tab's online/away presence once we know a user is
           signed in. Headless — renders nothing. */}
       <PresenceHeartbeat />
       <Sidebar open={sidebarOpen} onClose={closeSidebar} />
-      <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         <Header onOpenSidebar={() => setSidebarOpen(true)} />
-        {/* Thinner horizontal padding on mobile so cards have room to breathe. */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6">
+        <main
+          className={cn(
+            "min-h-0 min-w-0 flex-1",
+            isInbox
+              ? "flex flex-col overflow-hidden [&>[role=alert]]:shrink-0"
+              : "overflow-y-auto p-4 sm:p-6",
+          )}
+        >
           {/* Above every page: writes are being rejected and here's why.
               Renders nothing unless the account/role failed to resolve. */}
           <AccountAccessAlert />

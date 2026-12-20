@@ -31,7 +31,7 @@ import { useMediaBlobUrl } from "@/hooks/use-media-blob-url";
 type Translator = ReturnType<typeof useTranslations>;
 
 /** Inline media size cap, shared so the four bubbles can't drift apart. */
-const MEDIA_BOX = "max-h-64 max-w-60";
+const MEDIA_BOX = "max-h-64 max-w-full sm:max-w-60";
 
 export function MediaUnavailable({
   label,
@@ -92,7 +92,7 @@ function MediaActionButton({
       // Own surface rather than inheriting the bubble's, so the same button
       // reads on the muted inbound fill, the primary outbound fill, and on
       // top of an arbitrary photo.
-      className="flex h-7 w-7 items-center justify-center rounded-full border border-border/60 bg-background/85 text-foreground shadow-sm backdrop-blur-sm transition-colors hover:bg-background disabled:opacity-60"
+      className="flex size-9 shrink-0 items-center justify-center rounded-full border border-border/60 bg-background/85 text-foreground shadow-sm backdrop-blur-sm transition-colors hover:bg-background disabled:opacity-60 sm:size-7"
     >
       {busy ? (
         <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -105,7 +105,7 @@ function MediaActionButton({
 
 function MediaPlaceholder({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-40 w-60 items-center justify-center rounded-lg bg-muted">
+    <div className="flex h-40 w-60 max-w-full items-center justify-center rounded-lg bg-muted">
       {children}
     </div>
   );
@@ -153,13 +153,13 @@ export function MediaImageBubble({
   );
 
   return (
-    <div className="group/media relative w-fit">
+    <div className="group/media relative w-fit max-w-full">
       {onOpen ? (
         <button
           type="button"
           onClick={onOpen}
           aria-label={t("viewImage")}
-          className="block cursor-zoom-in rounded-lg outline-none ring-offset-2 ring-offset-transparent focus-visible:ring-2 focus-visible:ring-ring"
+          className="block max-w-full cursor-zoom-in rounded-lg outline-none ring-offset-2 ring-offset-transparent focus-visible:ring-2 focus-visible:ring-ring"
         >
           {image}
         </button>
@@ -192,7 +192,7 @@ export function MediaVideoBubble({
   const { downloading, download } = useMediaDownload(message, t);
 
   return (
-    <div className="relative w-fit">
+    <div className="relative w-fit max-w-full">
       {/* Plain URL, not a blob: the element should stream rather than wait
           for up to 16 MB to land. */}
       <video
@@ -233,8 +233,8 @@ export function MediaAudioBubble({
   const { downloading, download } = useMediaDownload(message, t);
 
   return (
-    <div className="flex items-center gap-2">
-      <audio src={message.media_url} controls className="max-w-60" />
+    <div className="flex w-72 max-w-full items-center gap-2">
+      <audio src={message.media_url} controls className="min-w-0 flex-1" />
       <MediaActionButton
         icon={Download}
         label={t("download")}
@@ -263,7 +263,7 @@ export function MediaDocumentBubble({
         className="flex min-w-0 flex-1 items-center gap-2 rounded-lg bg-muted/50 px-3 py-2 text-sm hover:bg-muted"
       >
         <FileText className="h-5 w-5 shrink-0 text-muted-foreground" />
-        <span className="truncate">{message.content_text || t("document")}</span>
+        <span className="min-w-0 [overflow-wrap:anywhere]">{message.content_text || t("document")}</span>
       </a>
       <MediaActionButton
         icon={Download}

@@ -112,6 +112,7 @@ interface MediaDraft {
 interface MessageComposerProps {
   conversationId: string;
   sessionExpired: boolean;
+  sessionChecking?: boolean;
   onSend: (text: string, replyToId?: string) => void;
   onSendMedia: (payload: SendMediaPayload) => void;
   onSendInteractive: (payload: InteractiveMessagePayload, replyToId?: string) => void;
@@ -134,6 +135,7 @@ const OPUS_ENCODER_PATH = "/opus/encoderWorker.min.js";
 export function MessageComposer({
   conversationId,
   sessionExpired,
+  sessionChecking = false,
   onSend,
   onSendMedia,
   onSendInteractive,
@@ -189,8 +191,10 @@ export function MessageComposer({
   // every capability — so the disabled branch is a no-op there.
   const canSend = useCan("send-messages");
   const readOnly = !canSend;
-  // Media (like free-form text) is only allowed inside the 24h window.
-  const inputsDisabled = readOnly || sessionExpired;
+  // Free-form sends require a confirmed open WhatsApp window.
+  const windowUnavailable = sessionChecking || sessionExpired;
+  const inputsDisabled = readOnly || windowUnavailable;
+  const showTextComposer = !windowUnavailable && !draft && !recording;
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -220,9 +224,13 @@ export function MessageComposer({
     el.style.height = `${Math.min(el.scrollHeight, 96)}px`;
   }, []);
 
+  useEffect(() => {
+    if (showTextComposer) adjustHeight();
+  }, [showTextComposer, adjustHeight]);
+
   const handleSend = useCallback(async () => {
     const trimmed = text.trim();
-    if (!trimmed || sending || sessionExpired) return;
+    if (!trimmed || sending || inputsDisabled) return;
 
     setSending(true);
     try {
@@ -234,16 +242,16 @@ export function MessageComposer({
     } finally {
       setSending(false);
     }
-  }, [text, sending, sessionExpired, onSend, replyTo?.id]);
+  }, [text, sending, inputsDisabled, onSend, replyTo?.id]);
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (e.key === "Enter" && !e.shiftKey) {
+      if (e.key === "Enter" && !e.shiftKey && !inputsDisabled && !e.nativeEvent.isComposing) {
         e.preventDefault();
         handleSend();
       }
     },
-    [handleSend]
+    [handleSend, inputsDisabled]
   );
 
   const handleChange = useCallback(
@@ -258,7 +266,7 @@ export function MessageComposer({
   // composer for the agent to edit + send. Read-only server-side —
   // nothing is sent until the agent hits Send.
   const handleDraft = useCallback(async () => {
-    if (drafting) return;
+    if (drafting || inputsDisabled) return;
     setDrafting(true);
     try {
       const res = await fetch("/api/ai/draft", {
@@ -296,19 +304,21 @@ export function MessageComposer({
     } finally {
       setDrafting(false);
     }
-  }, [drafting, conversationId, adjustHeight]);
+  }, [drafting, inputsDisabled, conversationId, adjustHeight]);
 
   // ---- Interactive message + quick replies --------------------------
 
   const openInteractiveBuilder = useCallback(
     (seed?: InteractiveMessagePayload) => {
+      if (inputsDisabled) return;
       setInteractivePayload(seed ?? blankButtonsPayload());
       setInteractiveOpen(true);
     },
-    [],
+    [inputsDisabled],
   );
 
   const sendInteractive = useCallback(() => {
+    if (inputsDisabled) return;
     const result = validateInteractivePayload(interactivePayload);
     if (!result.ok) {
       toast.error(result.error);
@@ -317,7 +327,7 @@ export function MessageComposer({
     onSendInteractive(interactivePayload, replyTo?.id);
     setInteractiveOpen(false);
     onClearReply?.();
-  }, [interactivePayload, onSendInteractive, replyTo?.id, onClearReply]);
+  }, [inputsDisabled, interactivePayload, onSendInteractive, replyTo?.id, onClearReply]);
 
   // Persist the current builder payload as a reusable interactive snippet.
   const saveAsQuickReply = useCallback(async () => {
@@ -506,7 +516,7 @@ export function MessageComposer({
   // ---- Draft send / discard -----------------------------------------
 
   const sendDraft = useCallback(() => {
-    if (!draft || busy) return;
+    if (!draft || busy || inputsDisabled) return;
     onSendMedia({
       kind: draft.kind,
       mediaUrl: draft.mediaUrl,
@@ -521,7 +531,7 @@ export function MessageComposer({
     // The object is now owned by the sent message — clear without GC.
     setDraft(null);
     onClearReply?.();
-  }, [draft, busy, onSendMedia, replyTo?.id, onClearReply]);
+  }, [draft, busy, inputsDisabled, onSendMedia, replyTo?.id, onClearReply]);
 
   // Discard GCs the staged object — it was uploaded but never sent.
   const discardDraft = useCallback(() => {
@@ -536,7 +546,7 @@ export function MessageComposer({
   // ---- Render --------------------------------------------------------
 
   return (
-    <div className="border-t border-border bg-card p-3">
+    <div className="min-w-0 border-t border-border bg-card p-2 sm:p-3">
       {replyTo && (
         <div className="mb-2">
           <ReplyQuote
@@ -546,20 +556,29 @@ export function MessageComposer({
           />
         </div>
       )}
-      {sessionExpired && (
-        <div className="mb-2 flex items-center justify-between rounded-lg bg-amber-500/10 px-3 py-2">
-          <p className="text-xs text-amber-400">
+      {sessionChecking ? (
+        <p role="status" className="px-1 py-2 text-xs text-muted-foreground">
+          {t("sessionChecking")}
+        </p>
+      ) : sessionExpired && (
+        <div className={cn(
+          "flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-500/10 px-3 py-2",
+          (draft || recording) && "mb-2",
+        )}>
+          <p role="status" className="min-w-0 flex-1 basis-44 text-xs leading-relaxed text-foreground">
             {t("sessionExpiredHint")}
           </p>
-          <Button
-            variant="ghost"
+          <GatedButton
+            variant="outline"
             size="sm"
-            className="h-7 text-xs text-amber-400 hover:text-amber-300"
+            canAct={!readOnly}
+            gateReason="send messages"
+            className="h-11 whitespace-nowrap sm:h-8"
             onClick={onOpenTemplates}
           >
-            <LayoutTemplate className="mr-1 h-3 w-3" />
+            <LayoutTemplate className="h-4 w-4" />
             {t("templates")}
-          </Button>
+          </GatedButton>
         </div>
       )}
 
@@ -598,7 +617,7 @@ export function MessageComposer({
       {draft ? (
         <MediaDraftPreview
           draft={draft}
-          busy={busy}
+          sendDisabled={busy || windowUnavailable}
           readOnly={readOnly}
           onCaptionChange={setCaption}
           onDiscard={discardDraft}
@@ -615,25 +634,28 @@ export function MessageComposer({
           <button
             type="button"
             onClick={cancelRecording}
-            className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-card hover:text-foreground"
+            className="min-h-11 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-card hover:text-foreground sm:min-h-0"
           >
             {t("cancel")}
           </button>
           <Button
             size="sm"
             onClick={stopRecording}
-            className="h-9 w-9 shrink-0 bg-primary p-0 hover:bg-primary/90"
+            className="h-11 w-11 shrink-0 bg-primary p-0 hover:bg-primary/90 sm:h-9 sm:w-9"
             title={t("stopAndAttach")}
+            aria-label={t("stopAndAttach")}
           >
             <Square className="h-4 w-4" />
           </Button>
         </div>
-      ) : (
-        <div className="flex items-end gap-2">
+      ) : null}
+      {showTextComposer && (
+        <div className="flex min-w-0 flex-wrap items-end gap-1 sm:flex-nowrap sm:gap-2">
           {/* Attach menu — photo / video / document / voice. */}
           <DropdownMenu>
             <DropdownMenuTrigger
               disabled={inputsDisabled || busy}
+              aria-label={t("attachMedia")}
               title={
                 readOnly
                   ? t("readOnlyTitle")
@@ -641,7 +663,7 @@ export function MessageComposer({
                     ? undefined
                     : t("attachMedia")
               }
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md p-0 text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md p-0 text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 sm:h-9 sm:w-9"
             >
               {busy ? (
                 <Loader2 className="h-4 w-4 animate-spin" />
@@ -674,6 +696,7 @@ export function MessageComposer({
           <DropdownMenu>
             <DropdownMenuTrigger
               disabled={inputsDisabled}
+              aria-label={t("moreActions")}
               title={
                 readOnly
                   ? t("readOnlyTitle")
@@ -681,7 +704,7 @@ export function MessageComposer({
                     ? undefined
                     : t("moreActions")
               }
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-md p-0 text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md p-0 text-muted-foreground hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50 sm:h-9 sm:w-9"
             >
               <Plus className="h-4 w-4" />
             </DropdownMenuTrigger>
@@ -702,8 +725,9 @@ export function MessageComposer({
             size="sm"
             canAct={!readOnly}
             gateReason="send messages"
-            title={readOnly ? undefined : t("sendTemplate")}
-            className="h-9 w-9 shrink-0 p-0 text-muted-foreground hover:text-foreground"
+            aria-label={t("templates")}
+            title={readOnly ? undefined : t("templates")}
+            className="h-11 w-11 shrink-0 p-0 text-muted-foreground hover:text-foreground sm:h-9 sm:w-9"
             onClick={onOpenTemplates}
           >
             <LayoutTemplate className="h-4 w-4" />
@@ -715,8 +739,9 @@ export function MessageComposer({
             canAct={!readOnly}
             gateReason="send messages"
             disabled={drafting}
+            aria-label={t("draftWithAI")}
             title={readOnly ? undefined : t("draftWithAI")}
-            className="h-9 w-9 shrink-0 p-0 text-muted-foreground hover:text-primary"
+            className="h-11 w-11 shrink-0 p-0 text-muted-foreground hover:text-primary sm:h-9 sm:w-9"
             onClick={handleDraft}
           >
             {drafting ? (
@@ -731,43 +756,40 @@ export function MessageComposer({
             value={text}
             onChange={handleChange}
             onKeyDown={handleKeyDown}
-            placeholder={
-              readOnly
-                ? t("readOnlyPlaceholder")
-                : sessionExpired
-                  ? t("sessionExpiredPlaceholder")
-                  : t("typeMessagePlaceholder")
-            }
-            disabled={sessionExpired || readOnly}
+            placeholder={readOnly ? t("readOnlyPlaceholder") : t("typeMessagePlaceholder")}
+            disabled={readOnly}
             rows={1}
             // Textarea keeps its own inline title — the GatedButton
             // wrapping pattern doesn't apply to non-button inputs.
             // The placeholder text also surfaces the read-only state.
             title={readOnly ? t("readOnlyTitle") : undefined}
             className={cn(
-              "flex-1 resize-none rounded-xl border border-border bg-muted px-4 py-2.5 text-sm text-foreground placeholder-muted-foreground outline-none transition-colors focus:border-primary/50",
-              (sessionExpired || readOnly) && "cursor-not-allowed opacity-50"
+              "order-first min-h-11 w-full min-w-0 resize-none wrap-anywhere rounded-xl border border-border bg-muted px-3 py-2 text-base text-foreground placeholder-muted-foreground outline-none transition-colors focus:border-primary/50 sm:order-none sm:w-auto sm:flex-1 sm:px-4 sm:text-sm",
+              readOnly && "cursor-not-allowed opacity-50"
             )}
           />
 
-          <GatedButton
-            size="sm"
-            canAct={!readOnly}
-            gateReason="send messages"
-            disabled={!text.trim() || sessionExpired || sending}
-            onClick={handleSend}
-            className="h-9 w-9 shrink-0 bg-primary p-0 hover:bg-primary/90 disabled:opacity-40"
-          >
-            <Send className="h-4 w-4" />
-          </GatedButton>
+          <div className="ml-auto sm:ml-0">
+            <GatedButton
+              size="sm"
+              canAct={!readOnly}
+              gateReason="send messages"
+              aria-label={t("send")}
+              disabled={!text.trim() || inputsDisabled || sending}
+              onClick={handleSend}
+              className="h-11 w-11 shrink-0 bg-primary p-0 hover:bg-primary/90 disabled:opacity-40 sm:h-9 sm:w-9"
+            >
+              <Send className="h-4 w-4" />
+            </GatedButton>
+          </div>
         </div>
       )}
 
       {/* Hint sits outside the flex row so its height doesn't push
           `items-end` buttons below the textarea. Indented to line up
           under the textarea left edge. */}
-      {!draft && !recording && (
-        <p className="mt-1 pl-[5.5rem] text-[10px] text-muted-foreground">
+      {!draft && !recording && !inputsDisabled && (
+        <p className="mt-1 hidden pl-[5.5rem] text-[10px] text-muted-foreground sm:block">
           {t("draftHint")}
         </p>
       )}
@@ -778,6 +800,11 @@ export function MessageComposer({
           <DialogHeader>
             <DialogTitle>{t("interactiveMessage")}</DialogTitle>
           </DialogHeader>
+          {windowUnavailable && (
+            <p role="status" className="text-sm text-muted-foreground">
+              {sessionChecking ? t("sessionChecking") : t("sessionExpiredHint")}
+            </p>
+          )}
           <div className="max-h-[70vh] overflow-y-auto">
             <InteractiveBuilder
               value={interactivePayload}
@@ -797,7 +824,7 @@ export function MessageComposer({
               )}
               {t("saveAsQuickReply")}
             </Button>
-            <Button onClick={sendInteractive}>
+            <Button disabled={inputsDisabled} onClick={sendInteractive}>
               <Send className="mr-1 h-4 w-4" />
               {t("send")}
             </Button>
@@ -823,7 +850,7 @@ export function MessageComposer({
  */
 function MediaDraftPreview({
   draft,
-  busy,
+  sendDisabled,
   readOnly,
   onCaptionChange,
   onDiscard,
@@ -831,7 +858,7 @@ function MediaDraftPreview({
   t,
 }: {
   draft: MediaDraft;
-  busy: boolean;
+  sendDisabled: boolean;
   readOnly: boolean;
   onCaptionChange: (caption: string) => void;
   onDiscard: () => void;
@@ -867,7 +894,7 @@ function MediaDraftPreview({
           type="button"
           onClick={onDiscard}
           aria-label={t("removeAttachment")}
-          className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+          className="grid h-11 w-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground sm:h-7 sm:w-7"
         >
           <X className="h-4 w-4" />
         </button>
@@ -886,17 +913,18 @@ function MediaDraftPreview({
               }
             }}
             placeholder={t("addCaption")}
-            className="flex-1 rounded-xl border border-border bg-muted px-4 py-2.5 text-sm text-foreground placeholder-muted-foreground outline-none transition-colors focus:border-primary/50"
+            className="min-w-0 flex-1 rounded-xl border border-border bg-muted px-4 py-2.5 text-base text-foreground placeholder-muted-foreground outline-none transition-colors focus:border-primary/50 sm:text-sm"
           />
         )}
         <GatedButton
           size="sm"
           canAct={!readOnly}
           gateReason="send messages"
-          disabled={busy}
+          aria-label={t("send")}
+          disabled={sendDisabled}
           onClick={onSend}
           className={cn(
-            "h-9 w-9 shrink-0 bg-primary p-0 hover:bg-primary/90 disabled:opacity-40",
+            "h-11 w-11 shrink-0 bg-primary p-0 hover:bg-primary/90 disabled:opacity-40 sm:h-9 sm:w-9",
             draft.kind === "audio" && "ml-auto",
           )}
         >

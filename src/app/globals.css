@@ -2,7 +2,7 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:where([data-mode="dark"], [data-mode="dark"] *));
 
 @theme inline {
   --color-background: var(--background);
@@ -61,8 +61,8 @@
  * THEMING — two orthogonal dimensions
  *
  *   1. MODE   (light / dark)  → neutral surfaces. Selected with
- *      `document.documentElement.dataset.mode`. Defaults to dark.
- *   2. ACCENT (violet / …)    → the primary color only. Selected
+ *      `document.documentElement.dataset.mode`. Defaults to light.
+ *   2. ACCENT (Vincula / …)    → the primary color only. Selected
  *      with `document.documentElement.dataset.theme`.
  *
  * The two compose: any accent works in either mode. Neutral
@@ -72,7 +72,7 @@
  * --sidebar-ring) live in the ACCENT blocks. They set disjoint
  * variables, so cascade order between them doesn't matter.
  *
- * `:root` carries the dark-mode + violet defaults so a visitor
+ * `:root` carries the light-mode + Vincula defaults so a visitor
  * renders correctly before JS runs; the boot script in
  * layout.tsx replays the saved mode + accent before first paint.
  *
@@ -86,8 +86,10 @@
 
 /* ---- MODE: neutral surfaces ---- */
 
-:root,
 html[data-mode="dark"] {
+  color-scheme: dark;
+  --chat-background: var(--background);
+  --chat-pattern-image: url("/inbox-doodle.svg");
   --background: oklch(0.13 0.01 260);
   --foreground: oklch(0.985 0 0);
   --card: oklch(0.18 0.01 260);
@@ -116,38 +118,69 @@ html[data-mode="dark"] {
   --sidebar-border: oklch(0.28 0.01 260);
 }
 
+:root,
 html[data-mode="light"] {
-  --background: oklch(0.99 0.002 260);
-  --foreground: oklch(0.21 0.01 260);
-  --card: oklch(1 0 0);
-  --card-2: oklch(0.985 0.002 260);
-  --card-foreground: oklch(0.21 0.01 260);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.21 0.01 260);
-  --secondary: oklch(0.967 0.003 260);
-  --secondary-foreground: oklch(0.25 0.01 260);
-  --muted: oklch(0.967 0.003 260);
-  --muted-foreground: oklch(0.52 0.015 260);
-  --accent: oklch(0.96 0.004 260);
-  --accent-foreground: oklch(0.25 0.01 260);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0.004 260);
-  --input: oklch(0.922 0.004 260);
-  --chart-2: oklch(0.6 0.1 260);
-  --chart-3: oklch(0.7 0.06 260);
-  --chart-4: oklch(0.8 0.04 260);
-  --chart-5: oklch(0.87 0.03 260);
+  color-scheme: light;
+  --background: #f7f7fb;
+  --foreground: #24223b;
+  --card: #ffffff;
+  --card-2: #f4f3f9;
+  --card-foreground: #24223b;
+  --popover: #ffffff;
+  --popover-foreground: #24223b;
+  --secondary: #eeedf5;
+  --secondary-foreground: #443d83;
+  --muted: #f3f2f8;
+  --muted-foreground: #69677d;
+  --accent: #dff6f1;
+  --accent-foreground: #443d83;
+  --destructive: #aa3931;
+  --border: #e2e1ed;
+  --input: #d9d8e3;
+  --chart-2: #35bca3;
+  --chart-3: #7971b7;
+  --chart-4: #b9eee3;
+  --chart-5: #c7c5df;
   --radius: 0.625rem;
-  --sidebar: oklch(0.985 0.002 260);
-  --sidebar-foreground: oklch(0.21 0.01 260);
-  --sidebar-accent: oklch(0.96 0.004 260);
-  --sidebar-accent-foreground: oklch(0.25 0.01 260);
-  --sidebar-border: oklch(0.922 0.004 260);
+  --sidebar: #ffffff;
+  --sidebar-foreground: #443d83;
+  --sidebar-accent: #dff6f1;
+  --sidebar-accent-foreground: #443d83;
+  --sidebar-border: #e2e1ed;
+  --chat-background: #f4fbf9;
+  --chat-pattern-image: none;
 }
 
 /* ---- ACCENT: primary color ---- */
 
 :root,
+html[data-theme="vincula"] {
+  --primary: #443d83;
+  --primary-foreground: #ffffff;
+  --primary-hover: #38316f;
+  --primary-soft: #dff6f1;
+  --primary-soft-2: #c9ece4;
+  --ring: #443d83;
+  --chart-1: #443d83;
+  --sidebar-primary: #443d83;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-ring: #443d83;
+}
+
+/* Keep the optional dark appearance readable without changing the light brand. */
+html[data-mode="dark"][data-theme="vincula"] {
+  --primary: #bab2ef;
+  --primary-foreground: #252044;
+  --primary-hover: #c8c1f5;
+  --primary-soft: #bab2ef1f;
+  --primary-soft-2: #bab2ef33;
+  --ring: #bab2ef;
+  --chart-1: #bab2ef;
+  --sidebar-primary: #bab2ef;
+  --sidebar-primary-foreground: #252044;
+  --sidebar-ring: #bab2ef;
+}
+
 html[data-theme="violet"] {
   --primary: oklch(0.526 0.247 293);
   --primary-foreground: oklch(0.985 0 0);
