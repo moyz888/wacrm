@@ -895,8 +895,8 @@ export function MessageThread({
   if (!conversation || !contact) {
     return (
       <div className={cn("flex flex-1 flex-col items-center justify-center", CHAT_BACKGROUND_CLASSES)}>
-        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted">
-          <MessageSquare className="h-8 w-8 text-muted-foreground" />
+        <div className="flex h-16 w-16 items-center justify-center rounded-full bg-primary-soft text-primary">
+          <MessageSquare className="h-8 w-8" />
         </div>
         <h3 className="mt-4 text-sm font-medium text-muted-foreground">
           {t("selectConversation")}
@@ -940,12 +940,12 @@ export function MessageThread({
               type="button"
               onClick={onBack}
               aria-label={t("backToConversations")}
-              className="flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground sm:size-9 lg:hidden"
+              className="flex size-11 shrink-0 items-center justify-center rounded-md bg-primary-soft text-primary hover:bg-primary-soft-2 sm:size-9 lg:hidden"
             >
               <ArrowLeft className="h-5 w-5" />
             </button>
           )}
-          <div className="hidden size-9 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground min-[360px]:flex">
+          <div className="hidden size-9 shrink-0 items-center justify-center rounded-full bg-primary-soft text-sm font-medium text-primary min-[360px]:flex">
             {displayName.charAt(0).toUpperCase()}
           </div>
           <div className="min-w-0">

@@ -65,7 +65,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
           type="button"
           onClick={onOpenSidebar}
           aria-label={t("openMenu")}
-          className="flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground lg:hidden"
+          className="flex h-10 w-10 items-center justify-center rounded-md bg-primary-soft text-primary transition-colors hover:bg-primary-soft-2 lg:hidden"
         >
           <Menu className="h-5 w-5" />
         </button>
@@ -89,7 +89,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
                 alt={profile.full_name ?? t("defaultAvatar")}
               />
             ) : null}
-            <AvatarFallback className="bg-primary/10 text-sm font-medium text-primary">
+            <AvatarFallback className="bg-primary-soft text-sm font-medium text-primary">
               {initial}
             </AvatarFallback>
           </Avatar>
